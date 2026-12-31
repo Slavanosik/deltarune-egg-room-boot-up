@@ -22,7 +22,8 @@ Every time you sign into Windows, this lightweight script silently rolls a **1-i
 
 ## Features
 
-- **No Flash Startup** — Launched via `wscript.exe` + [`Launch-EggRoom.vbs`](Launch-EggRoom.vbs), so no black PowerShell console ever flashes on boot.
+- **No Flash Startup** — Automatically compiles [`Launch-EggRoom.cs`](Launch-EggRoom.cs) into a native `CREATE_NO_WINDOW` GUI launcher (`Launch-EggRoom.exe`) during installation, so no blue PowerShell or Windows Terminal window ever flashes on boot (with [`Launch-EggRoom.vbs`](Launch-EggRoom.vbs) fallback).
+- **Rainmeter Widget Hiding** — Automatically hides active Rainmeter desktop widgets via `!Hide` bangs plus a Win32 `RainmeterMeterWindow` fallback without altering `Rainmeter.ini`, so your widgets return normally on the next boot or via Rainmeter's tray menu.
 - **Zero-Overhead Miss Path** — The random roll happens *before* any C# compilation or Steam discovery. Non-triggering logins finish in milliseconds.
 - **No Audio Leaking** — Wallpaper Engine is muted before Windows master volume is changed, and if a restart is needed to enable global audio output, the Egg Room wallpaper is selected *before* restarting so your old wallpaper never plays a single frame of audio.
 - **Steam Library Discovery** — Reads Steam's `libraryfolders.vdf` from the registry to locate Wallpaper Engine and Workshop content on any drive or custom library folder (with fixed-drive fallback).
@@ -70,7 +71,7 @@ Want to see it in action right away without waiting for a 1/100 roll?
 powershell -ExecutionPolicy Bypass -File .\EggRoom.ps1 -Force
 ```
 
-> **Tip:** To bring back your desktop icons after testing, right-click the desktop → **View → Show desktop icons** (or toggle icons back on in Wallpaper Engine), then switch back to your usual wallpaper.
+> **Tip:** To bring back your desktop icons after testing, right-click the desktop → **View → Show desktop icons** (or toggle icons back on in Wallpaper Engine), then switch back to your usual wallpaper. To restore hidden Rainmeter widgets, right-click the Rainmeter tray icon → select your skin → **Show** (or restart Rainmeter).
 
 ### 4. Register the Windows startup task
 
@@ -100,6 +101,7 @@ Edit [`config.json`](config.json) to customize behavior without modifying any sc
   "wallpaperEnginePath": "",
   "hideDesktopIcons": true,
   "minimizeAllWindows": true,
+  "hideRainmeterWidgets": true,
   "enableGlobalWallpaperAudio": true,
   "maxLogLines": 200
 }
@@ -114,6 +116,7 @@ Edit [`config.json`](config.json) to customize behavior without modifying any sc
 | `wallpaperEnginePath` | `""` | Optional manual path to `wallpaper64.exe` / `wallpaper32.exe` (overrides auto-discovery). |
 | `hideDesktopIcons` | `true` | Hide desktop icons via Wallpaper Engine when triggered. |
 | `minimizeAllWindows` | `true` | Minimize all open windows via `Shell.Application.MinimizeAll()`. |
+| `hideRainmeterWidgets` | `true` | Hide active Rainmeter desktop widgets via `!Hide` bangs + Win32 fallback without modifying `Rainmeter.ini`. |
 | `enableGlobalWallpaperAudio` | `true` | Temporarily restart Wallpaper Engine with global Audio Output enabled if it was turned off in Wallpaper Engine settings. |
 | `maxLogLines` | `200` | Maximum lines retained in `egg_log.txt` (`0` disables rotation). |
 
@@ -140,7 +143,8 @@ Edit [`config.json`](config.json) to customize behavior without modifying any sc
 ```text
 deltarune-egg-room-boot-up/
 ├── EggRoom.ps1          # Core script (RNG fast-path, Steam VDF discovery, audio & WE control)
-├── Launch-EggRoom.vbs   # Zero-flash silent wrapper invoked by Task Scheduler
+├── Launch-EggRoom.cs    # Native GUI (CREATE_NO_WINDOW) launcher source compiled on install
+├── Launch-EggRoom.vbs   # Zero-flash VBScript fallback launcher
 ├── Install-EggTask.ps1  # Portable Task Scheduler installer & uninstaller
 ├── config.json          # User-editable settings
 ├── LICENSE              # MIT License

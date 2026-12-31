@@ -9,6 +9,7 @@
   "wallpaperEnginePath": "",
   "hideDesktopIcons": true,
   "minimizeAllWindows": true,
+  "hideRainmeterWidgets": true,
   "enableGlobalWallpaperAudio": true,
   "maxLogLines": 200
 }

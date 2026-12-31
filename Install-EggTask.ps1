@@ -3,9 +3,11 @@
     Installs or removes the Windows Task Scheduler logon task for Deltarune Egg Room Boot Up.
 
 .DESCRIPTION
-    Registers a zero-flash Windows logon task using wscript.exe + Launch-EggRoom.vbs so that
+    Compiles Launch-EggRoom.cs into a native windowless GUI launcher (Launch-EggRoom.exe,
+    using CREATE_NO_WINDOW) and registers a zero-flash Windows logon task so that
     EggRoom.ps1 rolls its configured probability every time you sign into Windows without
-    flashing a PowerShell window.
+    flashing a PowerShell or Windows Terminal window. Falls back to Launch-EggRoom.vbs if
+    csc.exe is unavailable or compilation fails.
 
 .PARAMETER TaskName
     Name of the Scheduled Task in Windows Task Scheduler.
@@ -65,14 +67,25 @@ if ([string]::IsNullOrWhiteSpace($scriptDir)) {
 }
 
 $mainScriptPath = Join-Path -Path $scriptDir -ChildPath 'EggRoom.ps1'
+$csLauncherPath = Join-Path -Path $scriptDir -ChildPath 'Launch-EggRoom.cs'
+$exeLauncherPath = Join-Path -Path $scriptDir -ChildPath 'Launch-EggRoom.exe'
 $vbsLauncherPath = Join-Path -Path $scriptDir -ChildPath 'Launch-EggRoom.vbs'
 $configPath = Join-Path -Path $scriptDir -ChildPath 'config.json'
 
 if (-not (Test-Path -LiteralPath $mainScriptPath -PathType Leaf)) {
     throw "Main script not found at '$mainScriptPath'. Run Install-EggTask.ps1 from the repository folder."
 }
-if (-not (Test-Path -LiteralPath $vbsLauncherPath -PathType Leaf)) {
-    throw "Silent launcher not found at '$vbsLauncherPath'. Run Install-EggTask.ps1 from the repository folder."
+
+# Remove legacy task if present (best-effort; may require elevation if it used RunLevel Highest)
+$legacyTaskName = 'Deltarune Egg Room Chance'
+$legacyTask = Get-ScheduledTask -TaskName $legacyTaskName -ErrorAction SilentlyContinue
+if ($legacyTask) {
+    try {
+        Unregister-ScheduledTask -TaskName $legacyTaskName -Confirm:$false -ErrorAction Stop
+        Write-Host "Migrated: removed legacy scheduled task '$legacyTaskName'." -ForegroundColor Green
+    } catch {
+        Write-Warning "Could not remove legacy scheduled task '$legacyTaskName' ($($_.Exception.Message)). Re-run as Administrator or delete it with elevated rights to prevent the old blue PowerShell window at logon."
+    }
 }
 
 # Read configured chance for accurate status output
@@ -88,10 +101,33 @@ if (Test-Path -LiteralPath $configPath -PathType Leaf) {
     }
 }
 
-$wscriptPath = Join-Path -Path $env:SystemRoot -ChildPath 'System32\wscript.exe'
-$arguments = '//B //Nologo "{0}"' -f $vbsLauncherPath
+# Compile native GUI subsystem launcher (CREATE_NO_WINDOW) if available
+$useExeLauncher = $false
+$cscPath = Join-Path ([System.Runtime.InteropServices.RuntimeEnvironment]::GetRuntimeDirectory()) 'csc.exe'
+if ((Test-Path -LiteralPath $csLauncherPath -PathType Leaf) -and (Test-Path -LiteralPath $cscPath -PathType Leaf)) {
+    Write-Host 'Compiling native windowless launcher (Launch-EggRoom.exe)...' -ForegroundColor Cyan
+    & $cscPath /nologo /target:winexe /optimize+ /out:"$exeLauncherPath" "$csLauncherPath"
+    if ($LASTEXITCODE -eq 0 -and (Test-Path -LiteralPath $exeLauncherPath -PathType Leaf)) {
+        $useExeLauncher = $true
+        Write-Host "Compiled: $exeLauncherPath" -ForegroundColor Green
+    } else {
+        Write-Warning "Failed to compile Launch-EggRoom.cs (exit code $LASTEXITCODE). Falling back to Launch-EggRoom.vbs."
+    }
+}
 
-$action = New-ScheduledTaskAction -Execute $wscriptPath -Argument $arguments -WorkingDirectory $scriptDir
+if ($useExeLauncher) {
+    $action = New-ScheduledTaskAction -Execute $exeLauncherPath -WorkingDirectory $scriptDir
+    $launcherDisplay = $exeLauncherPath
+} else {
+    if (-not (Test-Path -LiteralPath $vbsLauncherPath -PathType Leaf)) {
+        throw "Neither Launch-EggRoom.exe could be compiled nor fallback launcher found at '$vbsLauncherPath'."
+    }
+    $wscriptPath = Join-Path -Path $env:SystemRoot -ChildPath 'System32\wscript.exe'
+    $arguments = '//B //Nologo "{0}"' -f $vbsLauncherPath
+    $action = New-ScheduledTaskAction -Execute $wscriptPath -Argument $arguments -WorkingDirectory $scriptDir
+    $launcherDisplay = "wscript.exe $arguments"
+}
+
 $trigger = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
 if ($DelaySeconds -gt 0) {
     $trigger.Delay = "PT${DelaySeconds}S"
@@ -118,7 +154,7 @@ Register-ScheduledTask `
 $task = Get-ScheduledTask -TaskName $TaskName
 Write-Host ''
 Write-Host "Scheduled task registered: $TaskName" -ForegroundColor Green
-Write-Host "  Launcher : wscript.exe $arguments"
+Write-Host "  Launcher : $launcherDisplay"
 Write-Host "  Script   : $mainScriptPath"
 Write-Host "  Trigger  : At logon for '$env:USERNAME' (${DelaySeconds}s delay)"
 Write-Host "  RunLevel : $runLevel"

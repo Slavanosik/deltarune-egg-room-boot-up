@@ -89,6 +89,7 @@ $cfg = [ordered]@{
     wallpaperEnginePath        = ''
     hideDesktopIcons           = $true
     minimizeAllWindows         = $true
+    hideRainmeterWidgets       = $true
     enableGlobalWallpaperAudio = $true
     maxLogLines                = 200
 }
@@ -262,6 +263,28 @@ namespace EggRoomAudio {
                 if (device != null) Marshal.ReleaseComObject(device);
                 if (enumerator != null) Marshal.ReleaseComObject(enumerator);
             }
+        }
+    }
+
+    public static class DesktopWidgets {
+        private delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+        [DllImport("user32.dll")] private static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
+        [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr hWnd);
+        [DllImport("user32.dll")] private static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetClassName(IntPtr hWnd, System.Text.StringBuilder lpClassName, int nMaxCount);
+
+        public static int HideRainmeterWindows() {
+            int hidden = 0;
+            EnumWindows((hWnd, lParam) => {
+                if (!IsWindowVisible(hWnd)) return true;
+                var sb = new System.Text.StringBuilder(64);
+                if (GetClassName(hWnd, sb, sb.Capacity) > 0 && sb.ToString() == "RainmeterMeterWindow") {
+                    ShowWindow(hWnd, 0); // SW_HIDE
+                    hidden++;
+                }
+                return true;
+            }, IntPtr.Zero);
+            return hidden;
         }
     }
 }
@@ -631,6 +654,110 @@ function Invoke-MinimizeAllWindows {
     }
 }
 
+function Get-RainmeterInfo {
+    $proc = Get-Process -Name Rainmeter -ErrorAction SilentlyContinue | Select-Object -First 1
+    $rmExe = $null
+    if ($proc) {
+        try {
+            $rmExe = $proc.Path
+        } catch {
+            $rmExe = $null
+        }
+    }
+
+    if ([string]::IsNullOrWhiteSpace($rmExe)) {
+        $commonPaths = @(
+            (Join-Path -Path $env:LOCALAPPDATA -ChildPath 'Programs\Rainmeter\Rainmeter.exe'),
+            (Join-Path -Path $env:ProgramFiles -ChildPath 'Rainmeter\Rainmeter.exe'),
+            (Join-Path -Path ${env:ProgramFiles(x86)} -ChildPath 'Rainmeter\Rainmeter.exe')
+        )
+        foreach ($candidate in $commonPaths) {
+            if (-not [string]::IsNullOrWhiteSpace($candidate) -and (Test-Path -LiteralPath $candidate -PathType Leaf)) {
+                $rmExe = $candidate
+                break
+            }
+        }
+    }
+
+    $iniPath = $null
+    $iniCandidates = @()
+    if (-not [string]::IsNullOrWhiteSpace($rmExe)) {
+        $iniCandidates += (Join-Path -Path (Split-Path -Path $rmExe -Parent) -ChildPath 'Rainmeter.ini')
+    }
+    if (-not [string]::IsNullOrWhiteSpace($env:APPDATA)) {
+        $iniCandidates += (Join-Path -Path $env:APPDATA -ChildPath 'Rainmeter\Rainmeter.ini')
+    }
+    foreach ($candidateIni in $iniCandidates) {
+        if (Test-Path -LiteralPath $candidateIni -PathType Leaf) {
+            $iniPath = $candidateIni
+            break
+        }
+    }
+
+    $activeList = New-Object System.Collections.Generic.List[string]
+    if ($iniPath) {
+        try {
+            $lines = [System.IO.File]::ReadAllLines($iniPath, [System.Text.Encoding]::UTF8)
+            $currentSection = $null
+            foreach ($line in $lines) {
+                $trimmed = $line.Trim()
+                if ($trimmed.StartsWith('[') -and $trimmed.EndsWith(']') -and $trimmed.Length -gt 2) {
+                    $currentSection = $trimmed.Substring(1, $trimmed.Length - 2).Trim()
+                } elseif ($currentSection -and $currentSection -ine 'Rainmeter' -and $currentSection -notlike 'TrayMeasure*') {
+                    if ($trimmed -match '^(?i)Active\s*=\s*(\d+)\s*$') {
+                        $activeVal = [int]$matches[1]
+                        if ($activeVal -gt 0 -and -not $activeList.Contains($currentSection)) {
+                            $activeList.Add($currentSection)
+                        }
+                    }
+                }
+            }
+        } catch {
+            Write-EggLog "WARNING: Could not parse Rainmeter.ini at '$iniPath': $_"
+        }
+    }
+
+    return [pscustomobject]@{
+        IsRunning     = [bool]$proc
+        ExePath       = $rmExe
+        IniPath       = $iniPath
+        ActiveConfigs = @($activeList.ToArray())
+    }
+}
+
+function Invoke-HideRainmeterWidgets {
+    param([string]$ContextLabel)
+
+    $info = Get-RainmeterInfo
+    if (-not $info.IsRunning) {
+        if ($ContextLabel -eq 'initial sweep') {
+            Write-EggLog 'Rainmeter is not running; skipping widget hide.'
+        }
+        return
+    }
+
+    if ($info.ExePath -and (Test-Path -LiteralPath $info.ExePath -PathType Leaf) -and $info.ActiveConfigs.Count -gt 0) {
+        try {
+            $bangs = ($info.ActiveConfigs | ForEach-Object { "[!Hide `"$_`"]" }) -join ''
+            Start-Process -FilePath $info.ExePath -ArgumentList $bangs -WindowStyle Hidden -ErrorAction SilentlyContinue | Out-Null
+            Start-Sleep -Milliseconds 250
+        } catch {
+            Write-EggLog "WARNING: Failed sending Rainmeter !Hide bangs ($ContextLabel): $_"
+        }
+    }
+
+    $extra = 0
+    if ([System.Management.Automation.PSTypeName]'EggRoomAudio.DesktopWidgets'.Type) {
+        try {
+            $extra = [EggRoomAudio.DesktopWidgets]::HideRainmeterWindows()
+        } catch {
+            Write-EggLog "WARNING: Win32 Rainmeter fallback failed ($ContextLabel): $_"
+        }
+    }
+
+    Write-EggLog "Rainmeter widgets hidden ($ContextLabel): sent !Hide for $($info.ActiveConfigs.Count) active config(s), Win32 fallback hid $extra window(s)."
+}
+
 # ==============================================================================
 # 4. Discover Steam, Wallpaper Engine & Target Egg Room Wallpaper
 # ==============================================================================
@@ -669,19 +796,26 @@ try {
     Write-EggLog "Detected wallpaper volume property key: '$volumePropertyKey'."
 
     if ($DryRun) {
+        $rmInfo = Get-RainmeterInfo
+        $rmConfigs = if ($rmInfo.ActiveConfigs.Count -gt 0) { $rmInfo.ActiveConfigs -join ', ' } else { 'none' }
+        Write-EggLog "Rainmeter running: $($rmInfo.IsRunning), active configs: [$rmConfigs] (INI: $($rmInfo.IniPath))."
         $volDesc = if ($null -ne $effectiveVolumePercent) { "$effectiveVolumePercent%" } else { 'unchanged' }
-        Write-EggLog "Dry-run summary: Chance=1/$effectiveChance, SystemVolume=$volDesc, HideIcons=$($cfg['hideDesktopIcons']), MinimizeWindows=$($cfg['minimizeAllWindows']), EnableGlobalAudio=$($cfg['enableGlobalWallpaperAudio'])."
+        Write-EggLog "Dry-run summary: Chance=1/$effectiveChance, SystemVolume=$volDesc, HideIcons=$($cfg['hideDesktopIcons']), MinimizeWindows=$($cfg['minimizeAllWindows']), HideRainmeter=$($cfg['hideRainmeterWidgets']), EnableGlobalAudio=$($cfg['enableGlobalWallpaperAudio'])."
         Write-EggLog '=== DRY-RUN COMPLETED SUCCESSFULLY ==='
         exit 0
     }
 
-    # Compile Core Audio helper only now that we know we are executing the live sequence
-    if ($null -ne $effectiveVolumePercent) {
+    # Compile Core Audio & Win32 desktop widget helper once now that we are executing live
+    if ($null -ne $effectiveVolumePercent -or [bool]$cfg['hideRainmeterWidgets']) {
         try {
             $audioControllerReady = Initialize-MasterAudio
-            Write-EggLog 'Core Audio controller initialized; system volume will be applied after Wallpaper Engine is muted.'
+            if ($null -ne $effectiveVolumePercent) {
+                Write-EggLog 'Core Audio controller initialized; system volume will be applied after Wallpaper Engine is muted.'
+            } else {
+                Write-EggLog 'Native Win32 desktop widget helper initialized.'
+            }
         } catch {
-            Write-EggLog "WARNING: Audio controller initialization failed: $_"
+            Write-EggLog "WARNING: Native helper initialization failed: $_"
         }
     }
 
@@ -721,6 +855,10 @@ try {
 
     if ([bool]$cfg['minimizeAllWindows']) {
         Invoke-MinimizeAllWindows -ContextLabel 'initial sweep'
+    }
+
+    if ([bool]$cfg['hideRainmeterWidgets']) {
+        Invoke-HideRainmeterWidgets -ContextLabel 'initial sweep'
     }
 
     # Step D: Open target Egg Room wallpaper while muted, then set its volume property to 100%
@@ -807,6 +945,10 @@ try {
     # Step F: Minimize any windows opened during loading, right before the audio reveal
     if ([bool]$cfg['minimizeAllWindows']) {
         Invoke-MinimizeAllWindows -ContextLabel 'final reveal'
+    }
+
+    if ([bool]$cfg['hideRainmeterWidgets']) {
+        Invoke-HideRainmeterWidgets -ContextLabel 'final reveal'
     }
 
     # Step G: Unmute Wallpaper Engine as the VERY LAST audio step

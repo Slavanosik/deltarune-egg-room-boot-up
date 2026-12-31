@@ -5,6 +5,10 @@ egg_log.txt
 # Wallpaper Engine config backups (if placed locally)
 *.egg_backup*
 
+# Compiled launchers / local test tools
+Launch-EggRoom.exe
+EggRoom-Tester.exe
+
 # OS / Editor clutter
 Thumbs.db
 Desktop.ini
